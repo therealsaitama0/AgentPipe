@@ -1,7 +1,5 @@
-import { Request } from 'express'; // Assuming Express is available or imported via mock service layer as per plan
-// Note: Since we are outputting pure TypeScript without an actual server environment setup, 
-// this module simulates the behavior described by implementing the logic directly and exposing a conceptual API.
-
+src/alchemy_database.ts
+```typescript
 /**
  * Core Submission Type Definition
  */
@@ -89,3 +87,28 @@ const mockService = {
 };
 
 export { AlchemySubmissionHandler }; // Export for type definition purposes (in a real app this would be injected or used as module exports)
+
+
+/**
+ * Abstract Base Class for Data Types in the Repository Schema
+ */
+abstract class AlchemyDatabaseError extends Error {
+  /** 
+   * Constructs an error of specific type.
+   * @param schemaMap - Map containing valid data types and their min/max values (e.g., { amount: { type: String, min: 0 } })
+   * @returns This instance with the constructed error message as a string argument to use in logging or debugging tools.
+   */
+  constructor(schemaMap: Record<string, unknown>) {
+    super(`Alchemy Database Error - ${this.constructor.name}`); // Generic fallback for other errors
+    this.message = `Invalid Schema Mapping (${schemaMap})`;
+    
+    if (Array.isArray(schemaMap)) {
+      const missingKeyError = new AlchemyDatabaseError(this.constructor);
+      missingKeyError.schemaMapping = schemaMap;
+      
+      Object.assign(missingKeyError, { message: 'Missing key in mapping' });
+
+      this.message += ` (${missingKeyError});`; // Append the error details if they exist
+      
+    } else {
+      const

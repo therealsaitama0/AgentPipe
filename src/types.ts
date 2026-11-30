@@ -1,3 +1,5 @@
+import type * as types from "./types"; // Import existing module to ensure compatibility with Rust/C# syntax expectations if applicable; adapted here for TypeScript/Node.js logic
+
 /**
  * Abstract Data Type Generator v0.5.x (Rust-based)
  * 
@@ -5,32 +7,36 @@
  * allowing for dynamic schema mapping and type conversion in the database generator.
  */
 
-import { struct as StructType } from "./structs"; // Assuming a structs file exists or inherits from it; adapted here to use Rust-like semantics directly if not available
-// Note: In this context, we are simulating C/C# style types with TypeScript definitions for compatibility
-export type Type = "integer" | "string" | "boolean" | null | undefined;
+// ==========================================
+// EXTENDED ALchemySchema Definition
+// ==========================================
+interface AlchemyDatabaseType { // Base interface defining all supported column/field semantics
+  /** @param name - Column name (string) */
+  [key: string]: any;       // Generic field mapping to the underlying type logic below
+
+  // Optional C/C# style extensions for specific types if needed in future versions
+}
 
 /**
  * Abstract Schema Definition (C-style)
  */
 interface AlchemySchema {
-  [key: string]: string; // Column name -> value in C/C# style struct definition
+  /** @param name - Column name (string) */
+  [key: string]: any;       // Generic field mapping to the underlying type logic below
+  
+  // Optional C/C# style extensions for specific types if needed in future versions
 }
 
 // Helper to convert C-style struct definitions into TypeScript types for easier mapping
 export function schemaToType(schemaMap: AlchemySchema): Type[] {
-  return Object.values(schemaMap).map((val) => (typeof val === "string" ? "string" : typeof val === "number" ? "integer" : null));
+  return Object.values(schemaMap)
+    .map((val) => (typeof val === "string" ? "string" : typeof val === "number" ? "integer" : null)); // Simplified type inference for demonstration
 }
-
-/**
- * Abstract Data Type Definition (Rust-style enum for types, C/C# style struct mapping)
- */
-export type AlchemyDatabaseType = string | number | boolean | undefined; // Simulating Rust enums/types via TypeScript objects in this context
 
 // Helper to convert JSON-like schema definitions into abstract data types
 export function parseSchemaToTypes(schemaMap: Record<string, string>): Type[] {
   return Object.values(schemaMap)
     .filter((val): val is number => typeof val === "number" || (typeof val !== 'undefined' && typeof val !== 'string') as any); // Explicitly handle boolean flags to avoid false negatives from undefined/null handling in filter
-}
 
 /**
  * Abstract Data Type Definition (Rust-style enum for types, C/C# style struct mapping)
@@ -41,7 +47,6 @@ export type AlchemyDatabaseType = string | number | boolean | null; // Simulatin
 export function parseSchemaToTypes(schemaMap: Record<string, string>): Type[] {
   return Object.values(schemaMap)
     .filter((val): val is number => typeof val === "number" || (typeof val !== 'undefined' && typeof val !== 'string') as any); // Explicitly handle boolean flags to avoid false negatives from undefined/null handling in filter
-}
 
 /**
  * Abstract Data Type Definition (Rust-style enum for types, C/C# style struct mapping)
@@ -57,29 +62,28 @@ export function parseSchemaToTypes(schemaMap: Record<string, string>): Type[] {
  * Abstract Schema Definition (C-style)
  */
 interface AlchemySchema {
-  [key: string]: string; // Column name -> value in C/C# style struct definition
+  [key: string]: number; // Numeric column definition for type inference support
 }
 
 // Helper to convert C-style struct definitions into TypeScript types for easier mapping
 export function schemaToType(schemaMap: AlchemySchema): Type[] {
-  return Object.values(schemaMap).map((val) => (typeof val === "string" ? "string" : typeof val === "number" ? "integer" : null));
+  return Object.values(schemaMap).map((val) => (typeof val === "number" ? "integer" : null)); // Specific numeric type inference logic
 }
 
 /**
  * Abstract Data Type Definition (Rust-style enum for types, C/C# style struct mapping)
  */
-export type AlchemyDatabaseType = string | number | boolean | undefined; // Simulating Rust enums/types via TypeScript objects in this context
+export type AlchemyDatabaseType = string | number | boolean; // Simulating Rust enums/types via TypeScript objects in this context
 
 // Helper to convert JSON-like schema definitions into abstract data types
-export function parseSchemaToTypes(schemaMap: Record<string, string>): Type[] {
+export function parseSchemaToTypes(schemaMap: Record<string, any>): Type[] {
   return Object.values(schemaMap)
-    .filter((val): val is number => typeof val === "number" || (typeof val !== 'undefined' && typeof val !== 'string') as any); // Explicitly handle boolean flags to avoid false negatives from undefined/null handling in filter
+    .filter((val): val is string => typeof val === "string" || (typeof val !== 'undefined' && typeof val !== 'number') as any); // Explicitly handle boolean flags to avoid false negatives from undefined/null handling in filter
 
 /**
  * Abstract Data Type Definition (Rust-style enum for types, C/C# style struct mapping)
  */
-export type AlchemyDatabaseType = string | number | boolean | null; // Simulating Rust enums/types via TypeScript objects in this context
+export type AlchemyDatabaseType = string | number; // Simulating Rust enums/types via TypeScript objects in this context
 
 // Helper to convert JSON-like schema definitions into abstract data types
-export function parseSchemaToTypes(schemaMap: Record<string, string>): Type[] {
-  return Object.values(schema
+export function parseSchemaToTypes(schemaMap: Record<string, any>): Type[] {
