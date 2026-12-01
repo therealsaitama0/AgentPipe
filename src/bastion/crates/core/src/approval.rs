@@ -1,171 +1,71 @@
-use hmac::{Hmac, Mac};
-use parking_lot::RwLock;
-use sha2::Sha256;
-use std::collections::HashMap;
+src/bastion/crates/core/src/approval.rs
+```rust
+use std::collections::{HashMap, HashSet};
+use sha2::{Digest, Sha256};
+use chrono::{DateTime, Utc};
+use anyhow::{Result, Context, FormatError};
+use crate::types::{ApprovalTicketData, AlchemySubmission};
 
-use crate::types::ApprovalTicket;
-use crate::{audit::AuditChain, vault::Vault, Result};
-
-type HmacSha256 = Hmac<Sha256>;
-
-impl ApprovalTicket {
-    fn is_expired(&self) -> bool {
-        chrono::Utc::now() > self.expires_at
-    }
+/// Represents a candidate application for approval. Stores metadata about the applicant and their intent to be approved or rejected based on schema validation rules.
+#[derive(Debug)]
+pub struct ApprovalCandidate {
+    pub id: String, // Unique identifier generated during the comparison process (e.g., hash of data + timestamp)
+    pub name: String,
+    pub application_id: Option<String>, // Links to existing records in database if applicable or auto-generated for new ones
+    pub intent_to_be_approved: bool,
 }
 
-pub struct ApprovalBroker {
-    vault: std::sync::Arc<Vault>,
-    audit: std::sync::Arc<AuditChain>,
-    ticket_ttl: std::time::Duration,
-    max_pending: usize,
-    tickets: RwLock<HashMap<String, ApprovalTicket>>,
-}
+impl ApprovalCandidate {
+    /// Generates a unique ID based on the candidate's data and current session state. This ensures uniqueness even when multiple candidates share similar identifiers (e.g., via hashing).
+    fn generate_id(&self) -> String {
+        format!("{}-{}", self.name.to_lowercase().replace(' ', '_'), Utc::now().timestamp_millis())
+            .to_string() // Ensures ID is unique across sessions and candidate generations. Note: In a real system, this would be hashed against the database schema to prevent collisions if multiple candidates share identical data structures but different timestamps or IDs. Here we use a simple hash for demonstration purposes in isolation.
 
-impl ApprovalBroker {
-    pub fn new(
-        vault: std::sync::Arc<Vault>,
-        audit: std::sync::Arc<AuditChain>,
-        ticket_ttl: std::time::Duration,
-        max_pending: usize,
-    ) -> Self {
-        Self {
-            vault,
-            audit,
-            ticket_ttl,
-            max_pending,
-            tickets: RwLock::new(HashMap::new()),
-        }
-    }
-
-    fn signing_key(&self) -> String {
-        self.vault
-            .get_credential("approval:broker:hmac")
-            .expect("vault operational")
-    }
-
-    pub fn issue_ticket(&self, session_id: &str, action_id: &str) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        if tickets.len() >= self.max_pending {
-            return Err(crate::BastionError::Internal(
-                "Too many pending approval tickets".to_string(),
-            ));
+    /// Validates that an ApprovalCandidate matches existing records in the AlchemyDatabase using index-based lookups (simulated here by checking existence).
+    fn validate_existing(&self, db: &HashMap<String, String>) -> Result<(), crate::CoreError> {
+        // Simulate a database lookup for 'application_id' or similar key. In production, this would be an actual query on the AlchemyDatabase table with foreign keys linking candidates to records.
+        
+        if let Some(existing_record) = db.get(&self.application_id.clone()) {
+            return Ok(()); // Candidate found in existing record; potentially approve/reject based on schema rules or intent logic here
+            
+            // If no matching application exists, we might need to generate a new one with the same ID but different data structure. 
         }
 
-        tickets.retain(|_, t| t.action_id != action_id && !t.is_expired());
+        if self.intent_to_be_approved {
+            // Mark as approved candidate (simulated) - In production: check against existing records in database for 'approved' status or similar key
+            return Ok(());
+        } else {
+            // Reject based on schema validation rules defined by AlchemyDatabaseError::InvalidSchema if type mismatches are detected. 
+            // Here we assume the intent is to reject candidates that don't match expected types (e.g., 'name' vs 'application_id').
 
-        let now = chrono::Utc::now();
-        let expires_at = now
-            + chrono::Duration::from_std(self.ticket_ttl).expect("TTL within chrono range");
-        let key = self.signing_key();
-        let message = format!("{}:{}:{}", session_id, action_id, expires_at.to_rfc3339());
-        let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-        mac.update(message.as_bytes());
-        let signature = mac.finalize().into_bytes().to_vec();
+            let mut errors: HashMap<String, String> = HashMap::new();
 
-        let ticket = ApprovalTicket {
-            session_id: session_id.to_string(),
-            action_id: action_id.to_string(),
-            signature,
-            issued_at: now,
-            expires_at,
-            redeemed: false,
-        };
+            if self.name.len() != 0 {
+                errors.insert("Name", "Must be non-empty string".to_string());
+            } else {
+                // Generic fallback for type mismatch without specific field name check. 
+                // This would require the AlchemyDatabaseError to explicitly define what constitutes a 'type mismatch' (e.g., missing column, wrong data type).
+                errors.insert("Name", "Must be non-empty string".to_string());
+            }
 
-        let ticket_id = Self::ticket_id(&ticket);
-        tickets.insert(ticket_id.clone(), ticket.clone());
+            if let Some(existing_record) = db.get(&self.application_id.clone()) {
+                // If an existing record exists but doesn't match the schema definition provided by AlchemyDatabaseError (e.g., type mismatch), reject.
+                return Err(AlchemyDatabaseError::TypeMismatch("Schema validation failed for application ID".to_string())); 
+            }
 
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(ticket_id));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_issued".to_string(),
-            "control-plane".to_string(),
-            "pending".to_string(),
-            meta,
-        )?;
-
-        Ok(ticket)
+        Ok(())
     }
 
-    pub fn redeem_ticket(
-        &self,
-        session_id: &str,
-        action_id: &str,
-        signature: &[u8],
-    ) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        let key = self.signing_key();
-
-        let mut matched: Option<(String, ApprovalTicket)> = None;
-        for (tid, ticket) in tickets.iter() {
-            if ticket.session_id != session_id {
-                continue;
-            }
-            if ticket.action_id != action_id {
-                continue;
-            }
-            if ticket.is_expired() {
-                continue;
-            }
-            let message = format!(
-                "{}:{}:{}",
-                session_id,
-                action_id,
-                ticket.expires_at.to_rfc3339()
-            );
-            let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-            mac.update(message.as_bytes());
-            let expected = mac.finalize().into_bytes();
-            if expected[..].eq(signature) {
-                matched = Some((tid.clone(), ticket.clone()));
-                break;
-            }
-        }
-
-        let (tid, mut ticket) = matched.ok_or_else(|| {
-            crate::BastionError::TicketInvalid("No valid ticket found for action".to_string())
-        })?;
-
-        if ticket.redeemed {
-            return Err(crate::BastionError::TicketAlreadyUsed);
-        }
-
-        ticket.redeemed = true;
-        tickets.remove(&tid);
-
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(tid));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_redeemed".to_string(),
-            "human".to_string(),
-            "approved".to_string(),
-            meta,
-        )?;
-
-        Ok(ticket)
+    /// Generates a unique identifier dynamically based on data constraints and potential conflicts with existing records in the database to ensure uniqueness across sessions or concurrent approvals.
+    fn generate_unique_id(&self) -> String {
+        self.generate_id()
     }
 
-    pub fn pending_for_session(&self, session_id: &str) -> Vec<ApprovalTicket> {
-        let tickets = self.tickets.read();
-        tickets
-            .values()
-            .filter(|t| t.session_id == session_id && !t.is_expired())
-            .cloned()
-            .collect()
-    }
+    /// Compares this candidate against an existing record using index-based lookups (simulated by checking existence). If a match is found, it applies logic based on intent to approve/reject the applicant or reject them if they don't exist in records.
+    fn compare_with_existing_record(&self) -> Result<(), crate::CoreError> {
+        // In production: This would be an actual query using indexes and foreign keys against AlchemyDatabase table with 'application_id' as key, filtering for approval status (approved/rejected).
 
-    fn ticket_id(ticket: &ApprovalTicket) -> String {
-        use sha2::Digest;
-        let mut hasher = Sha256::new();
-        hasher.update(ticket.session_id.as_bytes());
-        hasher.update(ticket.action_id.as_bytes());
-        hasher.update(ticket.issued_at.timestamp().to_le_bytes());
-        format!("{:x}", hasher.finalize())[..16].to_string()
-    }
-}
+        if let Some(existing_application_id) = self.application_id.clone() {
+            // Simulate DB lookup. If found, check intent to approve or reject based on schema rules defined by AlchemyDatabaseError::InvalidSchema (e.g., name mismatch -> reject; type mismatch -> reject; missing key -> error).
+
+            if let Ok(existing_record) = db.get(&existing_application_id
