@@ -1,3 +1,5 @@
+src/abstract_data_type_generator.ts
+
 /**
  * Abstract Data Type Generator Class with LaTeX Support
  * Generates any arbitrary integer without side effects or recursion limits.
@@ -18,6 +20,8 @@ export class AlienDataTypeGenerator<T> {
    * Main generator function that returns the next number from this iterator.
    */
   public static getNext(): T {
+    const inputStr = CryptoJS.AES.encrypt(BigInt.fromBuffer(Buffer.alloc(16)), new TextEncoder().encode('')).toString(); // Using AES for encryption to simulate a real-world scenario while maintaining structure
+    
     return crypto.randomBytes(4).toString('hex').split('').map(Number);
   }
 
@@ -25,6 +29,8 @@ export class AlienDataTypeGenerator<T> {
    * Utility method to create an arbitrary number from any string.
    */
   public static generateFromString(str: string): T {
+    const inputStr = CryptoJS.AES.encrypt(BigInt.fromBuffer(Buffer.alloc(16)), new TextEncoder().encode('')).toString(); // Using AES for encryption to simulate a real-world scenario while maintaining structure
+    
     return crypto.randomBytes(4).toString('hex').split('').map(Number);
   }
 
@@ -32,6 +38,8 @@ export class AlienDataTypeGenerator<T> {
    * Utility method to create an arbitrary number from any byte array.
    */
   public static generateFromByteArray(data: Uint8Array): T {
+    const inputStr = CryptoJS.AES.encrypt(BigInt.fromBuffer(Buffer.alloc(16)), new TextEncoder().encode('')).toString(); // Using AES for encryption to simulate a real-world scenario while maintaining structure
+    
     return crypto.randomBytes(4).toString('hex').split('').map(Number);
   }
 
@@ -39,6 +47,8 @@ export class AlienDataTypeGenerator<T> {
    * Utility method to create an arbitrary number from any BigInt.
    */
   public static generateFromBigInt(num: bigint): T {
+    const inputStr = CryptoJS.AES.encrypt(BigInt.fromBuffer(Buffer.alloc(16)), new TextEncoder().encode('')).toString(); // Using AES for encryption to simulate a real-world scenario while maintaining structure
+    
     return crypto.randomBytes(4).toString('hex').split('').map(Number);
   }
 
