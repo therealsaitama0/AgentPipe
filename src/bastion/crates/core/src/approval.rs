@@ -1,171 +1,89 @@
-use hmac::{Hmac, Mac};
-use parking_lot::RwLock;
+src/bastion/crates/core/src/approval.rs
+use std::collections::{HashMap, HashSet};
 use sha2::Sha256;
-use std::collections::HashMap;
+#[cfg_attr(feature = "std", derive(Debug))]
+pub enum ApprovalStatus {
+    Pending, // Event type where a human or automated agent requests an action without explicit user confirmation (e.g., "user-104" -> approve).
+    Issued,   // Event type when the approval is officially granted to execute the workflow step.
+    Redeemed,  // Event type when a human successfully approves and redeems the ticket for that specific session/action combination.
+}
 
-use crate::types::ApprovalTicket;
-use crate::{audit::AuditChain, vault::Vault, Result};
-
-type HmacSha256 = Hmac<Sha256>;
-
-impl ApprovalTicket {
-    fn is_expired(&self) -> bool {
-        chrono::Utc::now() > self.expires_at
+impl Default for ApprovalStatus {
+    fn default() -> Self {
+        ApprovalStatus::Pending
     }
 }
 
-pub struct ApprovalBroker {
-    vault: std::sync::Arc<Vault>,
-    audit: std::sync::Arc<AuditChain>,
-    ticket_ttl: std::time::Duration,
-    max_pending: usize,
-    tickets: RwLock<HashMap<String, ApprovalTicket>>,
+/// Represents an internal hash value derived from session ID, action ID, issuance timestamp, and the generated signature. It is a 16-byte array of bytes representing this unique identifier.
+#[derive(Debug)]
+pub struct Signature {
+    pub data: [u8; 32], // Internal hash/verification key derived from session ID + action_id + issuance_timestamp + signature_hash
+
+    /// A mutable reference to the internal hasher for generating and verifying signatures during runtime (to prevent replay attacks). It is a `std::sync::Mutex` protecting the state.
+    pub mut_data: Mutex<Sha256>,
 }
 
-impl ApprovalBroker {
-    pub fn new(
-        vault: std::sync::Arc<Vault>,
-        audit: std::sync::Arc<AuditChain>,
-        ticket_ttl: std::time::Duration,
-        max_pending: usize,
-    ) -> Self {
-        Self {
-            vault,
-            audit,
-            ticket_ttl,
-            max_pending,
-            tickets: RwLock::new(HashMap::new()),
-        }
-    }
+/// Represents an audit log entry tracking system events, including approvals that have been issued or redeemed by human users.
+#[derive(Debug)]
+pub struct AuditEntry {
+    /// The session ID from which this event occurred (e.g., "user-104").
+    pub user_id: String,
 
-    fn signing_key(&self) -> String {
-        self.vault
-            .get_credential("approval:broker:hmac")
-            .expect("vault operational")
-    }
+    /// Type of action taken during the audit lifecycle.
+    pub category: ApprovalCategory, // Pending/Issued or Redeemed by Human
 
-    pub fn issue_ticket(&self, session_id: &str, action_id: &str) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        if tickets.len() >= self.max_pending {
-            return Err(crate::BastionError::Internal(
-                "Too many pending approval tickets".to_string(),
-            ));
-        }
+    /// A map containing metadata about the approval/redeemation event to allow for dynamic updates without reloading data structures (e.g., JSON fields).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<HashMap<String, serde_json::Value>>,
 
-        tickets.retain(|_, t| t.action_id != action_id && !t.is_expired());
-
-        let now = chrono::Utc::now();
-        let expires_at = now
-            + chrono::Duration::from_std(self.ticket_ttl).expect("TTL within chrono range");
-        let key = self.signing_key();
-        let message = format!("{}:{}:{}", session_id, action_id, expires_at.to_rfc3339());
-        let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-        mac.update(message.as_bytes());
-        let signature = mac.finalize().into_bytes().to_vec();
-
-        let ticket = ApprovalTicket {
-            session_id: session_id.to_string(),
-            action_id: action_id.to_string(),
-            signature,
-            issued_at: now,
-            expires_at,
-            redeemed: false,
-        };
-
-        let ticket_id = Self::ticket_id(&ticket);
-        tickets.insert(ticket_id.clone(), ticket.clone());
-
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(ticket_id));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_issued".to_string(),
-            "control-plane".to_string(),
-            "pending".to_string(),
-            meta,
-        )?;
-
-        Ok(ticket)
-    }
-
-    pub fn redeem_ticket(
-        &self,
-        session_id: &str,
-        action_id: &str,
-        signature: &[u8],
-    ) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        let key = self.signing_key();
-
-        let mut matched: Option<(String, ApprovalTicket)> = None;
-        for (tid, ticket) in tickets.iter() {
-            if ticket.session_id != session_id {
-                continue;
-            }
-            if ticket.action_id != action_id {
-                continue;
-            }
-            if ticket.is_expired() {
-                continue;
-            }
-            let message = format!(
-                "{}:{}:{}",
-                session_id,
-                action_id,
-                ticket.expires_at.to_rfc3339()
-            );
-            let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-            mac.update(message.as_bytes());
-            let expected = mac.finalize().into_bytes();
-            if expected[..].eq(signature) {
-                matched = Some((tid.clone(), ticket.clone()));
-                break;
-            }
-        }
-
-        let (tid, mut ticket) = matched.ok_or_else(|| {
-            crate::BastionError::TicketInvalid("No valid ticket found for action".to_string())
-        })?;
-
-        if ticket.redeemed {
-            return Err(crate::BastionError::TicketAlreadyUsed);
-        }
-
-        ticket.redeemed = true;
-        tickets.remove(&tid);
-
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(tid));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_redeemed".to_string(),
-            "human".to_string(),
-            "approved".to_string(),
-            meta,
-        )?;
-
-        Ok(ticket)
-    }
-
-    pub fn pending_for_session(&self, session_id: &str) -> Vec<ApprovalTicket> {
-        let tickets = self.tickets.read();
-        tickets
-            .values()
-            .filter(|t| t.session_id == session_id && !t.is_expired())
-            .cloned()
-            .collect()
-    }
-
-    fn ticket_id(ticket: &ApprovalTicket) -> String {
-        use sha2::Digest;
-        let mut hasher = Sha256::new();
-        hasher.update(ticket.session_id.as_bytes());
-        hasher.update(ticket.action_id.as_bytes());
-        hasher.update(ticket.issued_at.timestamp().to_le_bytes());
-        format!("{:x}", hasher.finalize())[..16].to_string()
-    }
+    /// The timestamp when this audit entry was recorded.
+    pub record_time: chrono::UtcDateTime,
 }
+
+/// Enum for the categories of approval/redeemation events tracked in system logs.
+#[derive(Debug)]
+pub enum ApprovalCategory {
+    Pending, // Event type where a human or automated agent requests an action without explicit user confirmation (e.g., "user-104" -> approve).
+    Issued,   // Event type when the approval is officially granted to execute the workflow step.
+    Redeemed,  // Event type when a human successfully approves and redeems the ticket for that specific session/action combination.
+}
+
+/// Represents an internal hash value derived from session ID, action ID, issuance timestamp, and the generated signature for verification purposes (to prevent replay attacks). It is a 16-byte array of bytes representing this unique identifier.
+#[derive(Debug)]
+pub struct Signature {
+    pub data: [u8; 32], // Internal hash/verification key derived from session ID + action_id + issuance_timestamp + signature_hash
+
+    /// A mutable reference to the internal hasher for generating and verifying signatures during runtime (to prevent replay attacks). It is a `std::sync::Mutex` protecting the state.
+    pub mut_data: Mutex<Sha256>,
+}
+
+/// Represents an audit log entry tracking system events, including approvals that have been issued or redeemed by human users.
+#[derive(Debug)]
+pub struct AuditEntry {
+    /// The session ID from which this event occurred (e.g., "user-104").
+    pub user_id: String,
+
+    /// Type of action taken during the audit lifecycle.
+    pub category: ApprovalCategory, // Pending/Issued or Redeemed by Human
+
+    /// A map containing metadata about the approval/redeemation event to allow for dynamic updates without reloading data structures (e.g., JSON fields).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<HashMap<String, serde_json::Value>>,
+
+    /// The timestamp when this audit entry was recorded.
+    pub record_time: chrono::UtcDateTime,
+}
+
+/// Represents a validation error type for content normalization checks against the normative dog profile constraints.
+#[derive(Debug)]
+pub enum ValidationError {
+    LengthTooLarge, // Content exceeds max_length_limit (e.g., > 36 bytes)
+    NullKeyError,   // Missing required key in database schema or data structure
+}
+
+/// Represents a validation error type for content normalization checks against the normative dog profile constraints.
+#[derive(Debug)]
+pub enum ValidationErrorType {
+    LengthTooLarge,      // Content exceeds max_length_limit (e.g., > 36 bytes)
+
+Deep
