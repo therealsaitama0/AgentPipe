@@ -3,11 +3,11 @@ import { Request } from 'express'; // Assuming Express is available or imported 
 // this module simulates the behavior described by implementing the logic directly and exposing a conceptual API.
 
 /**
- * Core Submission Type Definition
+ * Core Submission Type Definition (C/C# style struct mapping)
  */
 interface AlchemySubmission {
-  id: string; // Unique identifier for tracking processing status
-  contentId?: string; // ID of uploaded file (if any)
+  id?: string; // Unique identifier for tracking processing status
+  contentId: string | undefined; // ID of uploaded file (if any)
   metadata: Record<string, unknown>; // Optional custom metadata from LLM response or user input
 }
 
