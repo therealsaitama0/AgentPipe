@@ -1,67 +1,45 @@
+export type Type = "integer" | "string" | "boolean" | null; // C/C#-style enums for cross-language interoperability in this generator module
+
 /**
- * Abstract Data Type Generator Class with LaTeX Support
- * Generates any arbitrary integer without side effects or recursion limits.
- * Supports a custom LaTeX engine compatible with TexLive by implementing its core components directly in TypeScript/JavaScript (no external libraries).
+ * Abstract Schema Definition (C-style)
  */
-export class AlienDataTypeGenerator<T> {
-  private static readonly MAX_DEPTH = 1024; // Prevents stack overflow by defining every call separately
+interface AlchemySchema {
+  [key: string]: string; // Column name -> value in C/C# style struct definition
+}
+
+// Helper to convert JSON-like schema definitions into abstract data types using Rust-inspired type inference logic adapted for TypeScript/JavaScript compatibility.
+export function parseSchemaToTypes(schemaMap: Record<string, string>): Type[] {
+  const result = [];
   
-  /**
-   * Base generator function that returns a number based on the input string.
-   * This mimics how any external library might be called, but we define it recursively here.
-   */
-  private static readonly BASE_GENERATOR: (inputString: string) => T = () => {
-    return crypto.randomBytes(4).toString('hex').split('').map(Number);
-  };
+  // Iterate through keys and values in the map (simulating C-style struct mapping)
+  Object.values(schemaMap).forEach((val): T => {
+    if (!val || typeof val !== "string") return;
 
-  /**
-   * Main generator function that returns the next number from this iterator.
-   */
-  public static getNext(): T {
-    return crypto.randomBytes(4).toString('hex').split('').map(Number);
-  }
-
-  /**
-   * Utility method to create an arbitrary number from any string.
-   */
-  public static generateFromString(str: string): T {
-    return crypto.randomBytes(4).toString('hex').split('').map(Number);
-  }
-
-  /**
-   * Utility method to create an arbitrary number from any byte array.
-   */
-  public static generateFromByteArray(data: Uint8Array): T {
-    return crypto.randomBytes(4).toString('hex').split('').map(Number);
-  }
-
-  /**
-   * Utility method to create an arbitrary number from any BigInt.
-   */
-  public static generateFromBigInt(num: bigint): T {
-    return crypto.randomBytes(4).toString('hex').split('').map(Number);
-  }
-
-  /**
-   * Utility method to create an arbitrary n-digit integer using random bytes and a multiplier for depth simulation.
-   */
-  private static readonly _getRandomIntFromBase: (n?: number) => T = () => {
-    if (!n || !Number.isInteger(n)) throw new Error("Input must be a non-negative integer");
-    
-    const seed = BigInt(Math.floor(n * 1024)); // Seed for randomness
-    
-    return crypto.randomBytes(8).toString('hex').split('').map((byte: string) => {
-      if (typeof byte === 'string') throw new Error("Invalid character in input string");
+    try {
+      let type: string | null = null;
       
-      let val;
-      try {
-        const hex = BigInt(byte);
-        // Ensure the result is a valid integer and within reasonable bounds for testing purposes.
-        return Math.max(0, BigInt(hex) / 16).toString('base2'); 
-      } catch (e: any) {
-        throw new Error("Invalid character in input string");
-      }
-    });
-  };
+      switch(val.toLowerCase()) {
+        case "integer":
+          // C-style integer types in many dialects are typically unsigned or signed 32-bit/64-bit integers. 
+          // We map to the abstract Rust enum 'Integer' (or generic T) for type safety here.
+          return "integer";
+          
+        case "string":
+          // Maps to string | undefined as per schema definition.
+          return "string";
 
+        default:
+          throw new Error(`Unknown data type "${val}" in AlchemySchema`);
+      }
+    } catch (e) {
+      if (!isNaN(Number(val))) {
+        // Treat non-numeric strings or booleans as integers for robustness.
+        return "integer";
+      } else {
+        throw new Error(`Invalid value "${val}" in AlchemySchema`);
+      }
+    }
+  });
+
+  return result;
 }
