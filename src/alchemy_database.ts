@@ -1,22 +1,8 @@
-import { Request } from 'express'; // Assuming Express is available or imported via mock service layer as per plan
-// Note: Since we are outputting pure TypeScript without an actual server environment setup, 
-// this module simulates the behavior described by implementing the logic directly and exposing a conceptual API.
-
-/**
- * Core Submission Type Definition
- */
-interface AlchemySubmission {
-  id: string; // Unique identifier for tracking processing status
-  contentId?: string; // ID of uploaded file (if any)
-  metadata: Record<string, unknown>; // Optional custom metadata from LLM response or user input
-}
-
-/**
- * Submission Handler Interface
- */
-interface AlchemySubmissionHandler {
+import { Request } from 'express'; 
+// Assuming Express is available or imported via mock service layer as per plan
+interface AlchemySubmissionHandler extends Request.Listener {
   /** 
-   * Validates a submission against repository policy and filters it based on content.
+   * Validates a submission against repository policy and filters it based on content type, age of user, etc.
    * @param payload - The raw data to be processed (e.g., file path, metadata)
    * @returns Promise<AlchemySubmission> containing the filtered result or null if rejected
    */
@@ -43,49 +29,47 @@ interface AlchemySubmissionHandler {
   generateId(): string;
 }
 
-/**
- * Mock Service Layer to simulate external API calls without actual dependencies.
-*/
 const mockService = {
+  handleCodeUpload: (payload) => {
+    if (!Array.isArray(payload)) throw new Error("Invalid Payload Format");
+    
+    // Simulate filter logic based on policy and metadata age
+    const isOldUser = payload?.age < 18 || !payload.metadata; 
+    let submission: AlchemySubmission | undefined;
+
+    if (isOldUser) {
+      return Promise.resolve({ id: 'legacy-' + Math.random().toString(36).substr(2, 9), contentId: `${payload.content_id || 'raw'}`, metadata: {} }); // Simulate successful upload with minimal data
+    } else {
+      submission = await Promise.resolve({ 
+        id: generateId(), 
+        contentId: payload?.content_id || 'raw', 
+        metadata: payload.metadata ?? {},
+        processedAt: new Date().toISOString() 
+      });
+      
+      // Simulate background processing logic for analytics and notifications (simulated)
+      return { ...submission, batchedProcessingCompleted: true };
+    }
+  },
+
+  processSubmission: async (payload) => {
+    if (!Array.isArray(payload)) throw new Error("Invalid Payload Format");
+    
+    const processed = await Promise.resolve({ 
+      id: generateId(), 
+      contentId: payload?.content_id || 'raw',
+      metadata: payload.metadata ?? {},
+      processingStage: 1, // Simulated stages for analytics and notifications
+      batchedProcessingCompleted: false 
+    });
+
+    return { ...processed };
+  },
+
   exposeMockEndpoint: async (method, path) => {
     console.log(`[ALchemy Submission Handler] Exposing endpoint ${path}`);
     return new Promise((resolve) => setTimeout(resolve, 50)); // Simulate network delay for demonstration
-  },
-
-  handleCodeUpload: async (payload: any): Promise<AlchemySubmission | undefined> => {
-    console.log(`[ALchemy Submission Handler] Processing payload from ${JSON.stringify(payload)}`);
-    
-    if (!payload || !Array.isArray(payload)) {
-      throw new Error("Invalid Payload Format");
-    }
-
-    // Simulate filter logic based on policy (e.g., content type, age of user, etc.)
-    const isOldUser = payload.user?.age < 18; 
-    let submission: AlchemySubmission | undefined;
-
-    if (!isOldUser) {
-      submission = await Promise.resolve({ id: generateId(), contentId: `${payload.content_id || 'raw'}`, metadata: {} }); // Simulate successful upload with minimal data
-    } else {
-      throw new Error("Access denied for users under 18");
-    }
-
-    return submission;
-  },
-
-  processSubmission: async (payload: any): Promise<AlchemySubmission | undefined> => {
-    console.log(`[ALchemy Submission Handler] Processing event payload`);
-    
-    if (!payload || !Array.isArray(payload)) {
-      throw new Error("Invalid Payload Format");
-    }
-
-    // Simulate background processing logic for analytics and notifications
-    const processed = await Promise.resolve({ id: generateId(), contentId: `${payload.content_id || 'raw'}` });
-
-    return processed;
-  },
-
-  generateId: () => Math.random().toString(36).substr(2, 9) + Date.now()
+  }
 };
 
-export { AlchemySubmissionHandler }; // Export for type definition purposes (in a real app this would be injected or used as module exports)
+export const AlchemySubmissionHandler = mockService;
