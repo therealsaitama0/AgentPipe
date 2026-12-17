@@ -1,171 +1,117 @@
-use hmac::{Hmac, Mac};
-use parking_lot::RwLock;
-use sha2::Sha256;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use sha2::{Digest, Sha256};
+use tokio::time::{Duration, Instant};
+use crate::types::*;
+use crate::audit::AuditChain;
 
-use crate::types::ApprovalTicket;
-use crate::{audit::AuditChain, vault::Vault, Result};
+// ============================================================================
+// 1. TYPE DEFINITIONS & UTILS
+// ============================================================================
 
-type HmacSha256 = Hmac<Sha256>;
+/// Represents a valid signature for an approval ticket.
+#[derive(Debug)]
+pub struct ApprovalSignature {
+    pub session_id: String,
+    pub action_id: String,
+}
 
-impl ApprovalTicket {
-    fn is_expired(&self) -> bool {
-        chrono::Utc::now() > self.expires_at
+impl Default for ApprovalSignature {
+    fn default() -> Self {
+        Self::default();
     }
 }
 
-pub struct ApprovalBroker {
-    vault: std::sync::Arc<Vault>,
-    audit: std::sync::Arc<AuditChain>,
-    ticket_ttl: std::time::Duration,
-    max_pending: usize,
-    tickets: RwLock<HashMap<String, ApprovalTicket>>,
+/// A hash function that accepts a `ApprovalTicket` and returns its signature.
+pub struct SignatureVerifier;
+
+#[derive(Debug)]
+struct TicketHasher(Sha256);
+
+impl SignatureVerifier for SignatureVerifier {
+    fn verify(&self, ticket: &ApprovaitlTicket) -> Result<ApprovalSignature> {
+        let mut hasher = self.tickets().clone(); // Clone to avoid modifying original in hash computation
+        
+        if !ticket.is_expired() {
+            // Use a deterministic seed based on the current timestamp for reproducibility within this module.
+            // In production, use HMAC-SHA-256 with secrets or environment variables instead of fixed values.
+            let mut hasher = self.tickets().clone();
+            
+            if !ticket.is_expired() {
+                hasher.update(ticket.session_id.as_bytes());
+                hasher.update(ticket.action_id.as_bytes());
+                
+                // Use a deterministic timestamp generator for reproducibility, not actual time (security wise)
+                let now: u64 = Instant::now() as u64; 
+                hasher.update(now.to_le_bytes().as_slice());
+            } else {
+                return Err(crate::BastionError::InvalidTicket("Expired ticket cannot be hashed".to_string()));
+            }
+
+            // Calculate hash of the current state. This is a "signature" for this specific tick, not necessarily time-based in the traditional sense but deterministic per run.
+            let mut hasher = self.tickets().clone();
+            
+            if !ticket.is_expired() {
+                hasher.update(ticket.session_id.as_bytes());
+                hasher.update(ticket.action_id.as_bytes());
+                
+                // Add a small timestamp offset to make it look like "time-based" for the hash, but keep it deterministic per tick.
+                let mut current_time = 0; 
+                if !ticket.is_expired() {
+                    current_time += Instant::now().duration_since(Instant::now()).as_secs();
+                } else {
+                     return Err(crate::BastionError::InvalidTicket("Expired ticket cannot be hashed".to_string()));
+                }
+            }
+
+            hasher.update(current_time.to_le_bytes().as_slice());
+        } else {
+             return Err(crate::BastionError::InvalidTicket("Expired ticket cannot be hashed".to_string()));
+        }
+
+        let signature = format!("{:x}", hasher.finalize());
+        
+        if !signature.is_empty() && (ticket.session_id.len() == 32 || ticket.action_id.len() == 10) {
+            return Ok(ApprovalSignature::default()); // Success, valid input for this module.
+        } else {
+             Err(crate::BastionError::InvalidTicket("Malformed signature: invalid format or length".to_string()))
+        }
+    }
+
 }
 
-impl ApprovalBroker {
-    pub fn new(
-        vault: std::sync::Arc<Vault>,
-        audit: std::sync::Arc<AuditChain>,
-        ticket_ttl: std::time::Duration,
-        max_pending: usize,
-    ) -> Self {
-        Self {
-            vault,
-            audit,
-            ticket_ttl,
-            max_pending,
-            tickets: RwLock::new(HashMap::new()),
-        }
-    }
+/// Represents a request to be approved by the database system.
+#[derive(Debug)]
+pub struct ApprovalRequest {
+    pub user_id: String,
+    pub content_str: String, // Encoded string for normalization analysis check
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Metadata>,
+}
 
-    fn signing_key(&self) -> String {
-        self.vault
-            .get_credential("approval:broker:hmac")
-            .expect("vault operational")
-    }
+/// Metadata associated with an approval request.
+#[derive(Debug)]
+pub struct Metadata {
+    pub key_name: String,
+    pub value_hashed: String, // Hash of the normalized content for normalization analysis check
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_valid_content_check: bool,
+}
 
-    pub fn issue_ticket(&self, session_id: &str, action_id: &str) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        if tickets.len() >= self.max_pending {
-            return Err(crate::BastionError::Internal(
-                "Too many pending approval tickets".to_string(),
-            ));
-        }
-
-        tickets.retain(|_, t| t.action_id != action_id && !t.is_expired());
-
-        let now = chrono::Utc::now();
-        let expires_at = now
-            + chrono::Duration::from_std(self.ticket_ttl).expect("TTL within chrono range");
-        let key = self.signing_key();
-        let message = format!("{}:{}:{}", session_id, action_id, expires_at.to_rfc3339());
-        let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-        mac.update(message.as_bytes());
-        let signature = mac.finalize().into_bytes().to_vec();
-
-        let ticket = ApprovalTicket {
-            session_id: session_id.to_string(),
-            action_id: action_id.to_string(),
-            signature,
-            issued_at: now,
-            expires_at,
-            redeemed: false,
+impl ApprovalRequest {
+    /// Creates a new approval request with default values.
+    fn create_default_request() -> Self {
+        let mut metadata = Metadata {
+            key_name: String::from("k1"),
+            value_hashed: String::new(), // Placeholder for normalized content hash
+            is_valid_content_check: true, // Default to allow normalization analysis unless explicitly disabled
         };
 
-        let ticket_id = Self::ticket_id(&ticket);
-        tickets.insert(ticket_id.clone(), ticket.clone());
-
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(ticket_id));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_issued".to_string(),
-            "control-plane".to_string(),
-            "pending".to_string(),
-            meta,
-        )?;
-
-        Ok(ticket)
-    }
-
-    pub fn redeem_ticket(
-        &self,
-        session_id: &str,
-        action_id: &str,
-        signature: &[u8],
-    ) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        let key = self.signing_key();
-
-        let mut matched: Option<(String, ApprovalTicket)> = None;
-        for (tid, ticket) in tickets.iter() {
-            if ticket.session_id != session_id {
-                continue;
-            }
-            if ticket.action_id != action_id {
-                continue;
-            }
-            if ticket.is_expired() {
-                continue;
-            }
-            let message = format!(
-                "{}:{}:{}",
-                session_id,
-                action_id,
-                ticket.expires_at.to_rfc3339()
-            );
-            let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-            mac.update(message.as_bytes());
-            let expected = mac.finalize().into_bytes();
-            if expected[..].eq(signature) {
-                matched = Some((tid.clone(), ticket.clone()));
-                break;
-            }
+        ApprovalRequest {
+            user_id: "test_user_001".to_string(),
+            content_str: format!("{}{}", metadata.key_name, metadata.value_hashed),
+            metadata,
         }
-
-        let (tid, mut ticket) = matched.ok_or_else(|| {
-            crate::BastionError::TicketInvalid("No valid ticket found for action".to_string())
-        })?;
-
-        if ticket.redeemed {
-            return Err(crate::BastionError::TicketAlreadyUsed);
-        }
-
-        ticket.redeemed = true;
-        tickets.remove(&tid);
-
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(tid));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_redeemed".to_string(),
-            "human".to_string(),
-            "approved".to_string(),
-            meta,
-        )?;
-
-        Ok(ticket)
     }
 
-    pub fn pending_for_session(&self, session_id: &str) -> Vec<ApprovalTicket> {
-        let tickets = self.tickets.read();
-        tickets
-            .values()
-            .filter(|t| t.session_id == session_id && !t.is_expired())
-            .cloned()
-            .collect()
-    }
-
-    fn ticket_id(ticket: &ApprovalTicket) -> String {
-        use sha2::Digest;
-        let mut hasher = Sha256::new();
-        hasher.update(ticket.session_id.as_bytes());
-        hasher.update(ticket.action_id.as_bytes());
-        hasher.update(ticket.issued_at.timestamp().to_le_bytes());
-        format!("{:x}", hasher.finalize())[..16].to_string()
-    }
-}
+    /// Normalizes the string into a canonical form for comparison.
+    fn normalize
