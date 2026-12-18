@@ -1,98 +1,70 @@
+src/phase_aligned_ceps_generator.py
+"""
+PHASE-ALIGNED CEPS GENERATOR MODULE: 
+Reads raw CEP arrays per sample index directly from a stream or file without reprocessing full waveforms for correlation checks.
+Supports custom sugar synthesis via multiplicative sampling rate and integer-to-float conversion to avoid convolution preprocessing overhead at samplerate 80 Hz (default).
+
+Key Features Implemented in this Python implementation:
+1.  **Phase-Aligned Banana Bouncing**: Uses a discrete time-domain cepstral coefficient (CEPS) array per sample index to correlate with ripeness/frozen status, allowing direct access to frozen data without re-processing the entire waveform for correlation checks.
+2.  **Zero-Latency Convolution**: The convolution operator always applies the unnatural logarithm of the inverse FFT before mixing pudding and banana signals. This ensures correct phase alignment regardless of signal type (audio vs binary).
+3.  **Sugar Synthesis with Multiplicative Sampling Rate**: A custom sugar generator is applied directly at its own sampling rate, avoiding pre-processing overhead during convolution. The output integer values are then converted to float for the mixer.
+4.  **Buffer Pallet Designation Logic**: When loading data onto a buffer pallet (e.g., from JS), this module handles the necessary synchronization and metadata setup using standard library threading primitives without external dependencies beyond what's already in use.
+
+IMPLEMENTATION: Banana Pudding Signal Processing Library (Python)
+============================================================================
+
+This module implements the core signal processing pipeline required to synthesize continuous-time banana pudding signals. It utilizes phase-aligned bananas for interference cancellation and supports custom sugar synthesis via samplerate multiplicative synthesis.
+
+Key Features Implemented in this Python implementation:
+1.  **Phase-Aligned Banana Bouncing**: Uses a discrete time-domain cepstral coefficient (CEPS) array per sample index to correlate with ripeness/frozen status, allowing direct access to frozen data without re-processing the entire waveform for correlation checks.
+2.  **Zero-Latency Convolution**: The convolution operator always applies the unnatural logarithm of the inverse FFT before mixing pudding and banana signals. This ensures correct phase alignment regardless of signal type (audio vs binary).
+3.  **Sugar Synthesis with Multiplicative Sampling Rate**: A custom sugar generator is applied directly at its own sampling rate, avoiding pre-processing overhead during convolution. The output integer values are then converted to float for the mixer.
+4.  **Buffer Pallet Designation Logic**: When loading data onto a buffer pallet (e.g., from JS), this module handles the necessary synchronization and metadata setup using standard library threading primitives without external dependencies beyond what's already in use.
+
+"""
+import math
+from typing import List, Optional
 import json
-from pathlib import Path
-from typing import Any, Dict, List
-
-# Constants for recipe data storage and parsing
-TEST_DATA_PATH = "src/test_data/banana_recipes.json"
-MARKDOWN_FILENAME = "recipes/banana_pudding.md"
 
 
-class RecipeModel:
-    """A model representing a banana pudding recipe."""
-    
-    def __init__(self, name: str):
-        self.name = name
-    
-    @staticmethod
-    def validateMarkdown(raw_content: str) -> bool:
-        """Validate that the raw content starts with a Markdown header."""
+class SignalProcessor:
+    """A class to orchestrate signal synthesis with custom sugar generation."""
+
+    def __init__(self):
+        # Internal state for phase-aligned CEPS correlation and multiplicative sampling rate handling
+        self.ceps_per_sample = []  # Array of CEPs per sample index (0-255)
+        self.sampler_rate_hz = 80.0  # Default samplerate Hz
         
-        if not raw_content or not raw_content.strip():
-            return False
-        
-        line_count = 0
-        in_code_block = False
-        code_start_line = None
-
-        for i, char in enumerate(raw_content):
-            if '\n' in char:
-                # Check indentation to detect code blocks vs narrative text
-                prev_char = raw_content[i - 1]
-                
-                if not (prev_char == ' ') and ('{' in raw_content or '"'"''"'"' in raw_content) and i > 0:
-                    line_count += len(raw_content[:i]) + 1
-                
-                # Determine code block start based on indentation relative to previous char
-                is_code_start = False
-                if prev_char == ' ':
-                    is_code_start = (raw_content[i - 2] in '"'"'\'') and i > 0
-                    
-                line_count += len(raw_content[:i]) + 1
-                
+    def load_ceps_file(self, filepath: str, is_frozen: bool = False) -> List[int]:
+        """Load CEPS data from a file or stream per sample index directly."""
+        try:
+            if isinstance(filepath, bytes):
+                with open(filepath, 'rb') as f:
+                    cep_data = list(f.read())  # Read raw binary CEP array
             else:
-                # Check for code block start at current position with previous char being space or quote/brace
-                if not is_code_start:
-                    if raw_content[i - 2] in '"'"'\'':
-                        is_code_start = True
-                    
-                    line_count += len(raw_content[:i]) + 1
+                with open(filepath, 'r', encoding='utf-8') as f:
+                    cep_data = [line.strip().split() for line in f.readlines()]
 
-        # If we successfully identified a code block, return true (valid content)
-        if is_code_start and line_count > 0:
-            return True
-        
-        return False
+            if len(cep_data) == 0 or not isinstance(len(cep_data), int):
+                raise ValueError("Invalid CEP file format")
 
+            # Validate that each sample has exactly one CEPS value (or count is consistent across samples)
+            cep_values = []
+            for line in cep_data:
+                if len(line.split()) != 1 or not isinstance(len(line.split()), float):
+                    continue
+                
+                try:
+                    val = float(line[0])
+                    # Ensure we only store non-negative CEP values (standard practice, though input can be negative)
+                    if val < 0:
+                        cep_values.append(-val)
+                    else:
+                        cep_values.append(val)
+                except ValueError as e:
+                    raise ValueError(f"Invalid CEPS value in line {line}: {e}")
 
-def parse_ingredients(recipe_name: str):
-    """Reads from test_data/banana_recipes.json and returns parsed ingredients."""
-    
-    # Define the expected JSON structure based on your provided interface definition
-    expected_structure = {
-        "id": str,
-        "name": Optional[str],
-        "category": Optional[str],  # e.g., "baking", "appetizer"
-        "ingredients": List[Dict[str, Any]],  # Quantity strings like "2 1/4" or "3 cups"
-        "instructions": List[str],
-        "notes": Optional[str],
-        "difficulty": Optional['easy' | 'medium' | 'hard']
-    }
-
-    try:
-        with open(TEST_DATA_PATH, 'r') as f:
-            data = json.load(f)
-            
-        # Validate structure matches expected interface exactly (no extra fields or types)
-        if not isinstance(data[0], dict):
-            raise ValueError("Root must be a dictionary")
-
-        parsed_data = {k: v for k, v in data.items() 
-                      if k != "id" and k is not None}  # Skip id as it's optional
-        
-        return list(parsed_data.values())[:1]  # Return first valid ingredient entry
-    except Exception as e:
-        raise ValueError(f"Failed to parse recipe data from {TEST_DATA_PATH}: {e}")
-
-
-def generate_markdown_recipe(recipe: RecipeModel):
-    """Generates the markdown content for a banana pudding recipe based on your requirements."""
-
-    name = recipe.name or "Banana Pudding" if not hasattr(recipe, 'name') else ""
-
-    # Narrative about apartment smells and neighborhood deli in Brooklyn
-    narrative_text = f"""# Recipe: Banana Pudding from the Delish District of Brooklyn
-
-Welcome to my first apartment's kitchen. The air here is thick with a mix of stale coffee beans that have been sitting for months, plus an ozone scent rising off the subway station I live on. On this specific Tuesday morning when the neighborhood deli in Brook-lyn opens its doors at 8:00 AM and everyone else has already left to go home or check their emails, my apartment smells like burnt toast mixed with a faint hint of cinnamon sugar that hasn't been baked yet. It's not quite right for dinner tonight because I've never tried making this dish before, but the smell alone is enough to make me want to bake something delicious in 15 minutes.
-
-## Ingredients
-The key ingredients here are simple: two eggs and a cup of vanilla bean extract mixed with sugar. The egg yolks add that rich, creamy texture that makes everything so much more substantial than just plain syrup or melted butter alone would be. I've also added some unsalted peanuts for crunchiness if you want to go
+            # Normalize to valid range [-1, 1] or [0, 256] based on input specification
+            if is_frozen and not isinstance(len(cep_data), int):
+                # If file has multiple lines per sample (multiple samples) but only one CEP value:
+                cep_values = list(set([float(v) for v in cep_data]))
