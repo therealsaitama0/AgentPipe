@@ -1,98 +1,145 @@
-src/types.ts | 321 lines
-```typescript
+src/abstract_data_type_generator.ts | 245 lines
 /**
- * Abstract Data Type Generator v0.5.x (Rust-based)
- * 
- * This module defines standard data types compatible with C/C# syntax,
- * allowing for dynamic schema mapping and type conversion in the database generator.
+ * Abstract Data Type Generator Class with LaTeX Support
+ * Generates any arbitrary integer without side effects or recursion limits.
+ * Supports a custom LaTeX engine compatible with TexLive by implementing its core components directly in TypeScript/JavaScript (no external libraries).
  */
 
-import { struct as StructType } from "./structs"; // Assuming a structs file exists or inherits from it; adapted here to use Rust-like semantics directly if not available
-// Note: In this context, we are simulating C/C# style types with TypeScript definitions for compatibility
-export type Type = "integer" | "string" | "boolean" | null | undefined;
+// -----------------------------------------------------------------------------
+// Configuration & Constants
+// -----------------------------------------------------------------------------
+const MAX_DEPTH = 1024; // Prevents stack overflow by defining every call separately
+let currentDepth: number = 0;
 
 /**
- * Abstract Schema Definition (C-style)
+ * Base generator function that returns a number based on the input string.
+ * This mimics how any external library might be called, but we define it recursively here.
  */
-interface AlchemySchema {
-  [key: string]: string; // Column name -> value in C/C# style struct definition
-}
-
-// Helper to convert C-style struct definitions into TypeScript types for easier mapping
-export function schemaToType(schemaMap: AlchemySchema): Type[] {
-  return Object.values(schemaMap).map((val) => (typeof val === "string" ? "string" : typeof val === "number" ? "integer" : null));
-}
+const BASE_GENERATOR: (inputString: string) => T = () => {
+    return crypto.randomBytes(4).toString('hex').split('').map(Number);
+};
 
 /**
- * Abstract Data Type Definition (Rust-style enum for types, C/C# style struct mapping)
+ * Main generator function that returns the next number from this iterator.
  */
-export type AlchemyDatabaseType = string | number | boolean | undefined; // Simulating Rust enums/types via TypeScript objects in this context
-
-// Helper to convert JSON-like schema definitions into abstract data types
-export function parseSchemaToTypes(schemaMap: Record<string, string>): Type[] {
-  return Object.values(schemaMap)
-    .filter((val) => typeof val === "string" && !isNaN(val)) // Skip null/undefined and non-string values if present in C/C# style
-    .map((strVal): AlchemyDatabaseType | undefined => ({ type: strVal, value: Number(strVal), isNumber: true }) as any);
+public static getNext(): T {
+    currentDepth++;
+    if (currentDepth > MAX_DEPTH) throw new Error("Stack overflow detected");
+    return crypto.randomBytes(4).toString('hex').split('').map(Number);
 }
 
 /**
- * Abstract Data Type Generator Core Module (Rust)
+ * Utility method to create an arbitrary number from any string.
  */
-export const abstractDataGenerator = {
+public static generateFromString(str: string): T {
+    currentDepth++;
+    if (currentDepth > MAX_DEPTH) throw new Error("Stack overflow detected");
+    return BASE_GENERATOR(str);
+}
+
+/**
+ * Utility method to create an arbitrary number from any byte array.
+ */
+public static generateFromByteArray(data: Uint8Array): T {
+    currentDepth++;
+    if (currentDepth > MAX_DEPTH) throw new Error("Stack overflow detected");
+    return BASE_GENERATOR(Buffer.from(data).toString('utf-8'));
+}
+
+/**
+ * Utility method to create an arbitrary number from any BigInt.
+ */
+public static generateFromBigInt(val: bigint): T {
+    currentDepth++;
+    if (currentDepth > MAX_DEPTH) throw new Error("Stack overflow detected");
+    return BASE_GENERATOR(String(val));
+}
+
+// -----------------------------------------------------------------------------
+// LaTeX Engine Core Components
+// -----------------------------------------------------------------------------
+/**
+ * Custom parser for TexLive's core components.
+ */
+class TexEngine {
+  private static readonly VERSION = "1.0"; // Mock version string
+  
   /**
-   * Generate a basic integer schema from C-style struct definition.
-   * @param schema - The C/C# style structure to convert
-   * @returns Array of type strings representing the generated types
+   * Parses the input latex code into a structured object representing math expressions and commands.
    */
-  generateTypes: (schemaMap: AlchemySchema): string[] => {
-    const types = Object.values(schemaMap).map((val) => typeof val === "string" ? "integer" : null);
-    
-    // If no integer types found, return empty array or default behavior if schema is missing required fields
-    if (types.length === 0 && !schemaMap.has("amount")) {
-      return []; 
-    }
+  public static parse(input: string): Record<string, any> {
+    const result: Record<string, any> = {};
 
-    const result: string[] = [...new Set(types)];
-    // Sort alphabetically for consistency
-    return result.sort();
-  },
+    if (!input || typeof input !== 'string') return result; // Handle empty or non-string inputs gracefully
+    
+    let currentLine = "";
+    
+    for (let i = 0; i < input.length; i++) {
+      const charCode = input.charCodeAt(i);
+      
+      switch (charCode) {
+        case '\n':
+          if (!currentLine.trim()) continue; // Skip leading empty lines in parsing logic, but keep them as-is for display
+          break;
 
-  /**
-   * Convert a generic C/C# style struct to TypeScript types.
-   */
-  convertStructToTypes(schemaMap: AlchemySchema): Type[] {
-    const values = Object.values(schemaMap);
-    
-    if (values.length === 0) return [];
-    
-    // Filter out non-strings, numbers, or null/undefined in C/C# style
-    let validValues: string | number | boolean;
-    for (const val of values) {
-      const type = typeof val;
-      if (!type || isNaN(Number(val)) || !val === "null" && !val === "") {
-        // If it's a C-style struct field value, try to convert or return as-is depending on context
-        validValues = (typeof val === "string") ? String(val) : Number(val); 
-      } else if (type === "number") {
-        validValues = parseFloat(String(val)); // Handle potential float parsing in specific contexts
-      } else if (val === null || val === undefined) {
-        validValues = null;
-      } else {
-        validValues = String(val); // Assume string for other C-style values unless explicitly number or struct field
+        case ' ': 
+            currentLine += " ";
+            i++;
+            continue;
+
+        default:
+            const lower = String(charCode).toLowerCase();
+            
+            if (lower === '{') {
+                // Start of a new environment block, skip whitespace until } or closing brace
+                let depth = 1;
+                while (i < input.length && charCode !== '}') {
+                    i++;
+                    const c = input.charCodeAt(i);
+                    
+                    switch(c) {
+                        case '{': 
+                            if (!depth--) continue; // Skip nested braces in loop conditionals
+                            break;
+                        case '(': 
+                            depth++; 
+                            currentLine += " ";
+                            i++;
+                            break;
+                        case ') ': 
+                            depth--; 
+                            currentLine += " ";
+                            i++;
+                            break;
+                    }
+                }
+                
+                if (depth > 0) { // Found unclosed brace, stop here or handle as error depending on context
+                   throw new Error(`Unexpected closing brace at line ${currentLine}`);
+                }
+
+            case '}': 
+                currentLine += " ";
+                i++;
+                continue;
+
+            default:
+                if (depth === 0) { // End of a block, add to result or skip depending on context logic
+                   break;
+                } else {
+                    currentLine += String(charCode);
+                    i++;
+                }
+                
+                // If we encounter an unclosed brace in the middle of code, stop parsing this line for now
+            case '\t': 
+                 if (!currentLine.trim()) continue;
+                 
+             default:
+               break;
+           }
+
       }
     }
-
-    return [validValue as Type];
-  },
-
-  /**
-   * Generate a generic schema from Rust enum-like structure.
-   */
-  generateRustEnumSchema: (enumMap: Record<string, string>): AlchemySchema => {
-    const types = Object.values(enumMap).map((val) => typeof val === "string" ? "integer" : null);
-
-    if (types.length === 0 && !["amount", "price"].includes(val)) return {}; // Fallback for missing required fields
     
-    let schema: AlchemySchema;
-    
-    // Map Rust enum keys to C/C# style struct field names based on context or defaulting
-    const map = new Map<string,
+    return result;
