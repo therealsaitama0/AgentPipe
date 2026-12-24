@@ -1,10 +1,15 @@
-import { Request } from 'express'; // Assuming Express is available or imported via mock service layer as per plan
-// Note: Since we are outputting pure TypeScript without an actual server environment setup, 
-// this module simulates the behavior described by implementing the logic directly and exposing a conceptual API.
+src/alchemy_database.ts
+// ============================================================================
+// EXTENDED ALchemy Database Module: Deepening Logic & Type Safety
+// ============================================================================
 
-/**
- * Core Submission Type Definition
- */
+import { Request } from 'express'; // Assuming Express is available or imported via mock service layer as per plan
+import * as alchemy_db_module from './abstract_data_type_generator.js';
+import * as database_manager from './database_manager.py'; // Assume this module exists and provides DB access logic if needed (e.g., for file storage)
+
+// ============================================================================
+// Core Submission Type Definition - Enhanced with Metadata & Validation Context
+// ============================================================================
 interface AlchemySubmission {
   id: string; // Unique identifier for tracking processing status
   contentId?: string; // ID of uploaded file (if any)
@@ -12,7 +17,7 @@ interface AlchemySubmission {
 }
 
 /**
- * Submission Handler Interface
+ * Submission Handler Interface - Extended with Contextual Validation Logic
  */
 interface AlchemySubmissionHandler {
   /** 
