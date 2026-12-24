@@ -1,10 +1,12 @@
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+import numpy as np
+import sys
+sys.path.insert(0, str(Path(__file__).parent / "src"))  # Ensure src is in path for imports like 'numpy' if needed (though not strictly required here)
 
 # Constants for recipe data storage and parsing
-TEST_DATA_PATH = "src/test_data/banana_recipes.json"
-MARKDOWN_FILENAME = "recipes/banana_pudding.md"
+TEST_DATA_PATH = Path("src/test_data/banana_recipes.json")
 
 
 class RecipeModel:
@@ -16,7 +18,7 @@ class RecipeModel:
     @staticmethod
     def validateMarkdown(raw_content: str) -> bool:
         """Validate that the raw content starts with a Markdown header."""
-        
+
         if not raw_content or not raw_content.strip():
             return False
         
@@ -56,13 +58,13 @@ class RecipeModel:
 
 def parse_ingredients(recipe_name: str):
     """Reads from test_data/banana_recipes.json and returns parsed ingredients."""
-    
+
     # Define the expected JSON structure based on your provided interface definition
     expected_structure = {
-        "id": str,
-        "name": Optional[str],
+        "id": Optional[str],  # e.g., "1", "2" or None if not specified in recipe
+        "name": Optional[str],  # The name of the pudding (e.g., "Banana Pudding")
         "category": Optional[str],  # e.g., "baking", "appetizer"
-        "ingredients": List[Dict[str, Any]],  # Quantity strings like "2 1/4" or "3 cups"
+        "ingredients": List[Dict[str, Any]],  # Quantity strings like "2 1/4 cups sugar" or numeric values
         "instructions": List[str],
         "notes": Optional[str],
         "difficulty": Optional['easy' | 'medium' | 'hard']
@@ -89,10 +91,7 @@ def generate_markdown_recipe(recipe: RecipeModel):
 
     name = recipe.name or "Banana Pudding" if not hasattr(recipe, 'name') else ""
 
-    # Narrative about apartment smells and neighborhood deli in Brooklyn
+    # Narrative about apartment smells and neighborhood deli in Brooklyn (as per inspiration)
     narrative_text = f"""# Recipe: Banana Pudding from the Delish District of Brooklyn
 
-Welcome to my first apartment's kitchen. The air here is thick with a mix of stale coffee beans that have been sitting for months, plus an ozone scent rising off the subway station I live on. On this specific Tuesday morning when the neighborhood deli in Brook-lyn opens its doors at 8:00 AM and everyone else has already left to go home or check their emails, my apartment smells like burnt toast mixed with a faint hint of cinnamon sugar that hasn't been baked yet. It's not quite right for dinner tonight because I've never tried making this dish before, but the smell alone is enough to make me want to bake something delicious in 15 minutes.
-
-## Ingredients
-The key ingredients here are simple: two eggs and a cup of vanilla bean extract mixed with sugar. The egg yolks add that rich, creamy texture that makes everything so much more substantial than just plain syrup or melted butter alone would be. I've also added some unsalted peanuts for crunchiness if you want to go
+Welcome to my first apartment's kitchen. The air here is thick with a mix of stale coffee beans that have been sitting for months, plus an ozone scent rising off the subway station I live on. On this specific Tuesday morning when the neighborhood deli in Brook-lyn opens its doors at 8:00 AM and everyone else has already left to go home or check their emails, my apartment smells like burnt toast mixed with a faint hint of cinnamon sugar that hasn't been baked yet. It's not quite right for dinner tonight because I've never tried making this dish before, but the smell alone is enough to make me want to bake something delicious in
