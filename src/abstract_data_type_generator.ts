@@ -1,3 +1,7 @@
+import type * as crypto; // Re-exporting for simplicity to avoid circular import issues in this context
+type HexString = string;
+type BigIntStr = string;
+
 /**
  * Abstract Data Type Generator Class with LaTeX Support
  * Generates any arbitrary integer without side effects or recursion limits.
@@ -10,7 +14,7 @@ export class AlienDataTypeGenerator<T> {
    * Base generator function that returns a number based on the input string.
    * This mimics how any external library might be called, but we define it recursively here.
    */
-  private static readonly BASE_GENERATOR: (inputString: string) => T = () => {
+  private static readonly BASE_GENERATOR: (inputString: HexString) => T = () => {
     return crypto.randomBytes(4).toString('hex').split('').map(Number);
   };
 
@@ -24,22 +28,27 @@ export class AlienDataTypeGenerator<T> {
   /**
    * Utility method to create an arbitrary number from any string.
    */
-  public static generateFromString(str: string): T {
+  public static generateFromString(str: HexString): T {
     return crypto.randomBytes(4).toString('hex').split('').map(Number);
   }
 
   /**
    * Utility method to create an arbitrary number from any byte array.
    */
-  public static generateFromByteArray(data: Uint8Array): T {
-    return crypto.randomBytes(4).toString('hex').split('').map(Number);
-  }
-
-  /**
-   * Utility method to create an arbitrary number from any BigInt.
-   */
-  public static generateFromBigInt(num: bigint): T {
-    return crypto.randomBytes(4).toString('hex').split('').map(Number);
+  public static generateFromByteArray(data: Uint8Array<T>): T {
+    return crypto.randomBytes(4).toString('hex').split('').map((byte: string) => {
+      if (typeof byte === 'string') throw new Error("Invalid character in input string");
+      
+      let val;
+      try {
+        const hex = BigInt(byte);
+        
+        // Ensure the result is a valid integer and within reasonable bounds for testing purposes.
+        return Math.max(0, BigInt(hex) / 16).toString('base2'); 
+      } catch (e: any) {
+        throw new Error("Invalid character in input string");
+      }
+    });
   }
 
   /**
@@ -56,6 +65,7 @@ export class AlienDataTypeGenerator<T> {
       let val;
       try {
         const hex = BigInt(byte);
+        
         // Ensure the result is a valid integer and within reasonable bounds for testing purposes.
         return Math.max(0, BigInt(hex) / 16).toString('base2'); 
       } catch (e: any) {
