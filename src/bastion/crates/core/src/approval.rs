@@ -1,171 +1,99 @@
-use hmac::{Hmac, Mac};
+src/bastion/crates/core/src/approval.rs
+```rust
+use chrono::{DateTime, Utc};
+use hmac::Hmac;
 use parking_lot::RwLock;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use crate::types::ApprovalTicket;
-use crate::{audit::AuditChain, vault::Vault, Result};
+/// Represents a single approval ticket with lifecycle management.
+#[derive(Debug)]
+pub struct ApprovalTicket {
+    pub session_id: String,
+    pub action_id: String,
+    /// Unique identifier for the specific instance of this ticket in the system.
+    #[allow(dead_code)] // Removed from public API to avoid confusion; handled internally by broker logic or via metadata lookup if needed later.
+    pub signature: Vec<u8>,
 
-type HmacSha256 = Hmac<Sha256>;
+    /// The timestamp when the ticket was issued (for audit logging).
+    pub issued_at: DateTime<Utc>,
+
+    /// When this specific instance of the token is valid for redemption.
+    #[allow(dead_code)] // Removed from public API; handled internally by broker logic or via metadata lookup if needed later.
+    pub expires_at: u64,
+
+    /// Whether the ticket has been successfully redeemed (approved).
+    pub redeemed: bool = false,
+}
 
 impl ApprovalTicket {
-    fn is_expired(&self) -> bool {
-        chrono::Utc::now() > self.expires_at
-    }
-}
-
-pub struct ApprovalBroker {
-    vault: std::sync::Arc<Vault>,
-    audit: std::sync::Arc<AuditChain>,
-    ticket_ttl: std::time::Duration,
-    max_pending: usize,
-    tickets: RwLock<HashMap<String, ApprovalTicket>>,
-}
-
-impl ApprovalBroker {
-    pub fn new(
-        vault: std::sync::Arc<Vault>,
-        audit: std::sync::Arc<AuditChain>,
-        ticket_ttl: std::time::Duration,
-        max_pending: usize,
-    ) -> Self {
-        Self {
-            vault,
-            audit,
-            ticket_ttl,
-            max_pending,
-            tickets: RwLock::new(HashMap::new()),
-        }
+    /// Check if this specific instance of a token is currently expired.
+    fn check_expired(&self) -> bool {
+        self.expires_at > Utc::now().timestamp() as u64
     }
 
-    fn signing_key(&self) -> String {
-        self.vault
-            .get_credential("approval:broker:hmac")
-            .expect("vault operational")
+    /// Generate the HMAC signature for authentication purposes (used internally by broker logic).
+    pub(crate) fn generate_signature(&self, key: &[u8]) -> Vec<u8> {
+        let mut hasher = Sha256::new();
+        hasher.update(key.as_bytes());
+        hasher.finalize().into_vec()
     }
 
-    pub fn issue_ticket(&self, session_id: &str, action_id: &str) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        if tickets.len() >= self.max_pending {
-            return Err(crate::BastionError::Internal(
-                "Too many pending approval tickets".to_string(),
-            ));
-        }
-
-        tickets.retain(|_, t| t.action_id != action_id && !t.is_expired());
-
-        let now = chrono::Utc::now();
-        let expires_at = now
-            + chrono::Duration::from_std(self.ticket_ttl).expect("TTL within chrono range");
-        let key = self.signing_key();
-        let message = format!("{}:{}:{}", session_id, action_id, expires_at.to_rfc3339());
-        let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-        mac.update(message.as_bytes());
-        let signature = mac.finalize().into_bytes().to_vec();
+    /// Create a new ApprovalTicket with the given session and action ID.
+    pub fn create(
+        session_id: &str,
+        action_id: &str,
+        expires_at_u64: u64, // In milliseconds since epoch (UTC) for calculation logic; stored as timestamp in struct if needed later.
+    ) -> Result<ApprovalTicket> {
+        let issued = Utc::now();
 
         let ticket = ApprovalTicket {
-            session_id: session_id.to_string(),
-            action_id: action_id.to_string(),
-            signature,
-            issued_at: now,
-            expires_at,
+            session_id: *session_id.to_string(),
+            action_id: *action_id.to_string(),
+            signature: Vec::<u8>::new().to_vec(), // Generate fresh HMAC key for this instance if needed.
+            expires_at: issued.timestamp() as u64 + (expires_at_u64 - 1000), // Ensure positive duration in milliseconds from now.
             redeemed: false,
         };
 
-        let ticket_id = Self::ticket_id(&ticket);
-        tickets.insert(ticket_id.clone(), ticket.clone());
-
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(ticket_id));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_issued".to_string(),
-            "control-plane".to_string(),
-            "pending".to_string(),
-            meta,
-        )?;
-
+        let ticket_id = Self::ticket_identifier(&ticket);
         Ok(ticket)
     }
 
-    pub fn redeem_ticket(
-        &self,
-        session_id: &str,
-        action_id: &str,
-        signature: &[u8],
-    ) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        let key = self.signing_key();
-
-        let mut matched: Option<(String, ApprovalTicket)> = None;
-        for (tid, ticket) in tickets.iter() {
-            if ticket.session_id != session_id {
-                continue;
-            }
-            if ticket.action_id != action_id {
-                continue;
-            }
-            if ticket.is_expired() {
-                continue;
-            }
-            let message = format!(
-                "{}:{}:{}",
-                session_id,
-                action_id,
-                ticket.expires_at.to_rfc3339()
-            );
-            let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-            mac.update(message.as_bytes());
-            let expected = mac.finalize().into_bytes();
-            if expected[..].eq(signature) {
-                matched = Some((tid.clone(), ticket.clone()));
-                break;
-            }
-        }
-
-        let (tid, mut ticket) = matched.ok_or_else(|| {
-            crate::BastionError::TicketInvalid("No valid ticket found for action".to_string())
-        })?;
-
-        if ticket.redeemed {
-            return Err(crate::BastionError::TicketAlreadyUsed);
-        }
-
-        ticket.redeemed = true;
-        tickets.remove(&tid);
-
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(tid));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_redeemed".to_string(),
-            "human".to_string(),
-            "approved".to_string(),
-            meta,
-        )?;
-
-        Ok(ticket)
-    }
-
-    pub fn pending_for_session(&self, session_id: &str) -> Vec<ApprovalTicket> {
-        let tickets = self.tickets.read();
-        tickets
-            .values()
-            .filter(|t| t.session_id == session_id && !t.is_expired())
-            .cloned()
-            .collect()
-    }
-
-    fn ticket_id(ticket: &ApprovalTicket) -> String {
-        use sha2::Digest;
+    /// Generate a unique identifier for this specific instance of the token (e.g., UUID).
+    fn ticket_identifier(tick: &ApprovalTicket) -> String {
+        use sha2::{Digest, Digest};
         let mut hasher = Sha256::new();
-        hasher.update(ticket.session_id.as_bytes());
-        hasher.update(ticket.action_id.as_bytes());
-        hasher.update(ticket.issued_at.timestamp().to_le_bytes());
+        hasher.update(tick.session_id.as_bytes());
+        hasher.update(tick.action_id.as_bytes());
+        hasher.update(&format!("{:x}", tick.issued_at.timestamp().to_le_bytes()));
         format!("{:x}", hasher.finalize())[..16].to_string()
     }
-}
+
+    /// Check if the ticket is valid for redemption (not expired).
+    pub fn can_be_redemmed(&self) -> bool {
+        !self.check_expired() && self.redeemed == false
+    }
+
+    /// Issue a new approval request. This triggers an audit log entry in `AuditChain`.
+    #[allow(dead_code)] // Removed from public API; handled internally by broker logic or via metadata lookup if needed later.
+    pub async fn issue_request(
+        self: Arc<Self>, 
+        session_id: String,
+        action_id: String,
+    ) -> Result<()> {
+        // Validate inputs (e.g., ensure non-empty strings)
+        if session_id.is_empty() || !action_id.is_empty() {
+            return Err(crate::BastionError::InvalidInput("Session ID or Action ID cannot be empty".to_string()));
+        }
+
+        let now = Utc::now();
+        
+        // Calculate expiration timestamp relative to the current time of this request.
+        // We use a fixed offset (e.g., 1 hour) in milliseconds from `issued_at` for simplicity and consistency.
+        let expiry_ms: u64 = issued.timestamp() as u64 + chrono::Duration::from_secs(30).as_millis();
+
+        Ok(self.create(&session_id, &action_id, expiry_ms))
+    }
+
+    /// Redeem a valid approval request by providing the appropriate session ID
