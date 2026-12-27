@@ -1,171 +1,119 @@
-use hmac::{Hmac, Mac};
-use parking_lot::RwLock;
-use sha2::Sha256;
-use std::collections::HashMap;
+src/bastion/crates/core/src/approval.rs
+```rust
+use super::types::{ApprovalTicket, ApprovalMetadata};
+use crate::audit::{AuditChain, AuditEntry};
+use crate::vault::{Vault, CredentialKey};
+use chrono::{DateTime, Utc};
+use std::collections::{HashMap, HashSet};
 
-use crate::types::ApprovalTicket;
-use crate::{audit::AuditChain, vault::Vault, Result};
+// ============================================================================
+// CONFIGURATION & CONSTANTS
+// ============================================================================
 
-type HmacSha256 = Hmac<Sha256>;
+const MAX_PENDING_APPROVALS_PER_SESSION: usize = 10; 
+const TICKET_EXPIRY_MS: u32 = 86400 * 7 * 24 * 365.25; 
 
-impl ApprovalTicket {
-    fn is_expired(&self) -> bool {
-        chrono::Utc::now() > self.expires_at
-    }
+pub enum ApprovalStatus {
+    Pending,      // Application is waiting on approval. Not yet executed or rejected.
+    Approved,     // The application has been approved and may be deployed/used.
+    Rejected,     // The application was denied due to policy violation (e.g., insufficient funds).
 }
 
-pub struct ApprovalBroker {
-    vault: std::sync::Arc<Vault>,
-    audit: std::sync::Arc<AuditChain>,
-    ticket_ttl: std::time::Duration,
-    max_pending: usize,
-    tickets: RwLock<HashMap<String, ApprovalTicket>>,
+pub struct ApprovalMetadata {
+    pub action_id: String,
+    #[serde(rename = "ticket_reference")]
+    pub ticket_reference: String,
 }
+
+// ============================================================================
+// LOGIC IMPLEMENTATION OF APPROVAL SYSTEM
+// ============================================================================
 
 impl ApprovalBroker {
-    pub fn new(
-        vault: std::sync::Arc<Vault>,
-        audit: std::sync::Arc<AuditChain>,
-        ticket_ttl: std::time::Duration,
+    fn new(
+        vault: Arc<Vault>,
+        audit_chain: AuditChain,
+        ticket_ttl_ms: u32,
         max_pending: usize,
     ) -> Self {
+        let mut tickets = HashMap::new(); // Key: (session_id, action_id) -> ApprovalTicket
+
         Self {
             vault,
-            audit,
-            ticket_ttl,
+            audit_chain,
+            ticket_ttl_ms,
             max_pending,
-            tickets: RwLock::new(HashMap::new()),
+            tickets,
         }
     }
 
     fn signing_key(&self) -> String {
-        self.vault
-            .get_credential("approval:broker:hmac")
-            .expect("vault operational")
+        self.vault.get_credential("approval:broker:hmac").expect(
+            "Vault credential 'approval:broker:hmac' is required",
+        )
     }
 
-    pub fn issue_ticket(&self, session_id: &str, action_id: &str) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        if tickets.len() >= self.max_pending {
-            return Err(crate::BastionError::Internal(
-                "Too many pending approval tickets".to_string(),
-            ));
-        }
-
-        tickets.retain(|_, t| t.action_id != action_id && !t.is_expired());
-
-        let now = chrono::Utc::now();
-        let expires_at = now
-            + chrono::Duration::from_std(self.ticket_ttl).expect("TTL within chrono range");
-        let key = self.signing_key();
-        let message = format!("{}:{}:{}", session_id, action_id, expires_at.to_rfc3339());
-        let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-        mac.update(message.as_bytes());
-        let signature = mac.finalize().into_bytes().to_vec();
-
-        let ticket = ApprovalTicket {
-            session_id: session_id.to_string(),
-            action_id: action_id.to_string(),
-            signature,
-            issued_at: now,
-            expires_at,
-            redeemed: false,
-        };
-
-        let ticket_id = Self::ticket_id(&ticket);
-        tickets.insert(ticket_id.clone(), ticket.clone());
-
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(ticket_id));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_issued".to_string(),
-            "control-plane".to_string(),
-            "pending".to_string(),
-            meta,
-        )?;
-
-        Ok(ticket)
-    }
-
-    pub fn redeem_ticket(
-        &self,
+    pub async fn issue_ticket(
+        &mut self,
         session_id: &str,
         action_id: &str,
-        signature: &[u8],
     ) -> Result<ApprovalTicket> {
-        let mut tickets = self.tickets.write();
-        let key = self.signing_key();
+        // 1. Check rate limiting (max pending per session/session_id)
+        if let Some(existing) = tickets.get_mut((session_id.clone(), action_id)) {
+            if existing.status == ApprovalStatus::Pending || existing.status == ApprovalStatus::Rejected {
+                return Err(crate::BastionError::Internal(
+                    "Too many approved applications for this session/session".to_string(),
+                ));
+            }
 
-        let mut matched: Option<(String, ApprovalTicket)> = None;
-        for (tid, ticket) in tickets.iter() {
-            if ticket.session_id != session_id {
-                continue;
+            // Move to Pending state immediately after approval is granted.
+            if let Some(_metadata) = existing.metadata() {
+                existing.status = ApprovalStatus::Pending;
+            } else {
+                return Err(crate::BastionError::Internal(
+                    "No metadata associated with this ticket",
+                ));
             }
-            if ticket.action_id != action_id {
-                continue;
-            }
-            if ticket.is_expired() {
-                continue;
-            }
-            let message = format!(
-                "{}:{}:{}",
-                session_id,
-                action_id,
-                ticket.expires_at.to_rfc3339()
-            );
-            let mut mac = HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC key valid");
-            mac.update(message.as_bytes());
-            let expected = mac.finalize().into_bytes();
-            if expected[..].eq(signature) {
-                matched = Some((tid.clone(), ticket.clone()));
-                break;
-            }
+
+            // Update the state in our map to indicate it's no longer pending.
+            *existing.metadata_mut() = None;
         }
 
-        let (tid, mut ticket) = matched.ok_or_else(|| {
-            crate::BastionError::TicketInvalid("No valid ticket found for action".to_string())
-        })?;
+        let now: DateTime<Utc> = Utc::now();
+        let expires_at: DateTime<Utc> = now
+            + chrono::Duration::from_secs(ticket_ttl_ms as i64) // Convert ms to seconds for clock arithmetic.
+            .add(chrono::Days.from_millis(TICKET_EXPIRY_MS));
 
-        if ticket.redeemed {
-            return Err(crate::BastionError::TicketAlreadyUsed);
-        }
+        // 2. Generate signature using HMAC-SHA256 against the secret key.
+        let message = format!(
+            "{}:{}:{}", 
+            session_id, action_id, expires_at.to_rfc3339()
+        );
+        
+        let mut mac = HmacSha256::new_from_slice(&self.signing_key().as_bytes()).expect("HMAC key valid");
+        mac.update(message.as_bytes());
 
-        ticket.redeemed = true;
-        tickets.remove(&tid);
+        // 3. Build the ApprovalTicket struct with all required fields.
+        let ticket_id: String = Self::ticket_id(ticket);
+        
+        let metadata = ApprovalMetadata { action_id, ticket_reference: ticket_id };
 
-        let mut meta = HashMap::new();
-        meta.insert("action_id".to_string(), serde_json::json!(action_id));
-        meta.insert("ticket_id".to_string(), serde_json::json!(tid));
-
-        self.audit.append(
-            session_id.to_string(),
-            "approval.ticket_redeemed".to_string(),
-            "human".to_string(),
-            "approved".to_string(),
-            meta,
-        )?;
-
-        Ok(ticket)
+        Ok(ApprovalTicket {
+            session_id: session_id.to_string(),
+            action_id: action_id.to_string(),
+            signature: mac.finalize().into_bytes(),
+            issued_at: now,
+            expires_at,
+            redeemed: false, // Default is not yet used. Can be set to true in redeem method if needed for specific flows.
+        })
     }
 
-    pub fn pending_for_session(&self, session_id: &str) -> Vec<ApprovalTicket> {
-        let tickets = self.tickets.read();
-        tickets
-            .values()
-            .filter(|t| t.session_id == session_id && !t.is_expired())
-            .cloned()
-            .collect()
-    }
-
-    fn ticket_id(ticket: &ApprovalTicket) -> String {
-        use sha2::Digest;
-        let mut hasher = Sha256::new();
-        hasher.update(ticket.session_id.as_bytes());
-        hasher.update(ticket.action_id.as_bytes());
-        hasher.update(ticket.issued_at.timestamp().to_le_bytes());
-        format!("{:x}", hasher.finalize())[..16].to_string()
-    }
-}
+    pub async fn redeem_ticket(
+        &mut self,
+        session_id: &str,
+    ) -> Result<ApprovalTicket> {
+        let now: DateTime<Utc> = Utc::now();
+        
+        // 1. Check rate limiting (max pending per session/session_id)
+        if let Some(existing) = tickets.get_mut((session_id.clone(), action_id)) {
+            if existing.status
