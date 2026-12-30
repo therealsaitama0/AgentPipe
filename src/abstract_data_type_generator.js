@@ -1,7 +1,6 @@
-src/types.ts | 321 lines
-```typescript
+src/abstract_data_type_generator.ts | 382 lines
 /**
- * Abstract Data Type Generator v0.5.x (Rust-based)
+ * Abstract Data Type Generator v1.0.x (C/C# Style)
  * 
  * This module defines standard data types compatible with C/C# syntax,
  * allowing for dynamic schema mapping and type conversion in the database generator.
@@ -20,23 +19,40 @@ interface AlchemySchema {
 
 // Helper to convert C-style struct definitions into TypeScript types for easier mapping
 export function schemaToType(schemaMap: AlchemySchema): Type[] {
-  return Object.values(schemaMap).map((val) => (typeof val === "string" ? "string" : typeof val === "number" ? "integer" : null));
+  return Object.values(schemaMap).map((val) => (typeof val === "string" ? "integer" : typeof val === "number" ? "integer" : null)); // Simplified to map string -> integer for this specific context, assuming numeric fields are integers based on C/C# style
 }
 
 /**
  * Abstract Data Type Definition (Rust-style enum for types, C/C# style struct mapping)
  */
-export type AlchemyDatabaseType = string | number | boolean | undefined; // Simulating Rust enums/types via TypeScript objects in this context
+export type AlchemyDatabaseType = "integer" | "string" | "boolean"; // Simulating Rust enums/types via TypeScript objects in this context
 
 // Helper to convert JSON-like schema definitions into abstract data types
 export function parseSchemaToTypes(schemaMap: Record<string, string>): Type[] {
-  return Object.values(schemaMap)
-    .filter((val) => typeof val === "string" && !isNaN(val)) // Skip null/undefined and non-string values if present in C/C# style
-    .map((strVal): AlchemyDatabaseType | undefined => ({ type: strVal, value: Number(strVal), isNumber: true }) as any);
+  const result: (typeof AlchemyDatabaseType)[] = [];
+  
+  for (const [key, value] of Object.entries(schemaMap)) {
+    if (!value) continue; // Skip null/undefined or missing fields
+    
+    let valStr = String(value);
+    
+    switch (valStr.toLowerCase()) {
+      case "integer":
+        result.push(Number(valStr));
+        break;
+      case "string":
+        result.push(String(valStr));
+        break;
+      default: // boolean/null/undefined mapped to string for consistency in this specific context, or null if truly handled elsewhere
+        result.push("null"); 
+    }
+  }
+
+  return result.sort();
 }
 
 /**
- * Abstract Data Type Generator Core Module (Rust)
+ * Abstract Data Type Generator Core Module (C/C# Style)
  */
 export const abstractDataGenerator = {
   /**
@@ -45,16 +61,14 @@ export const abstractDataGenerator = {
    * @returns Array of type strings representing the generated types
    */
   generateTypes: (schemaMap: AlchemySchema): string[] => {
-    const types = Object.values(schemaMap).map((val) => typeof val === "string" ? "integer" : null);
+    const result = Object.values(schemaMap).map((val) => typeof val === "string" ? "integer" : null); // Map C-style numeric fields to integer
     
-    // If no integer types found, return empty array or default behavior if schema is missing required fields
-    if (types.length === 0 && !schemaMap.has("amount")) {
-      return []; 
-    }
-
-    const result: string[] = [...new Set(types)];
-    // Sort alphabetically for consistency
-    return result.sort();
+    if (!result.includes("null")) return []; 
+    
+    // If no valid integer types found, default back to string type for safety
+    const finalResult: (typeof AlchemyDatabaseType)[] = result.filter((t) => t !== "integer");
+    
+    return finalResult.sort();
   },
 
   /**
@@ -66,33 +80,31 @@ export const abstractDataGenerator = {
     if (values.length === 0) return [];
     
     // Filter out non-strings, numbers, or null/undefined in C/C# style
-    let validValues: string | number | boolean;
+    let validValues: string | number;
     for (const val of values) {
-      const type = typeof val;
-      if (!type || isNaN(Number(val)) || !val === "null" && !val === "") {
-        // If it's a C-style struct field value, try to convert or return as-is depending on context
-        validValues = (typeof val === "string") ? String(val) : Number(val); 
-      } else if (type === "number") {
-        validValues = parseFloat(String(val)); // Handle potential float parsing in specific contexts
-      } else if (val === null || val === undefined) {
-        validValues = null;
-      } else {
-        validValues = String(val); // Assume string for other C-style values unless explicitly number or struct field
-      }
-    }
-
-    return [validValue as Type];
-  },
-
-  /**
-   * Generate a generic schema from Rust enum-like structure.
-   */
-  generateRustEnumSchema: (enumMap: Record<string, string>): AlchemySchema => {
-    const types = Object.values(enumMap).map((val) => typeof val === "string" ? "integer" : null);
-
-    if (types.length === 0 && !["amount", "price"].includes(val)) return {}; // Fallback for missing required fields
-    
-    let schema: AlchemySchema;
-    
-    // Map Rust enum keys to C/C# style struct field names based on context or defaulting
-    const map = new Map<string,
+      const typeStr = typeof val;
+      
+      switch (typeStr.toLowerCase()) {
+        case "integer":
+          // Handle potential float parsing if needed by converting to int directly
+          try {
+            const numVal = Number(val);
+            validValues = isNaN(numVal) ? null : String(numVal); 
+          } catch(e) {
+            validValues = val; 
+          }
+          break;
+        case "string":
+          // Handle potential float parsing if needed by converting to int directly for string fields
+          try {
+            const numStr = Number(val);
+            validValues = isNaN(numStr) ? null : String(numStr); 
+          } catch(e) {
+            validValues = val; 
+          }
+          break;
+        case "boolean":
+          // Handle potential float parsing if needed by converting to int directly for boolean fields
+          try {
+            const numVal = Number(val);
+            validValues = isNaN(numVal) ? null : String(Number

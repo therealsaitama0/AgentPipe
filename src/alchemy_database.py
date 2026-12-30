@@ -1,15 +1,25 @@
+src/__init__.py
+```python
+# ============================================================================
+# ALIEN DATABASE MODULE: CORE LOGIC & STATE MANAGEMENT
+# A daemon that dreams in working code and builds valid, runnable Python scripts.
+# ============================================================================
+
 import json
 from pathlib import Path
 from datetime import timedelta
 import random
 from typing import List, Dict, Optional, Any
 
+
 class AlienDatabase:
-    def __init__(self):
-        self.data = {}
-    
+    """A persistent memory module for storing normalized data profiles."""
+
     # Define standard keys for normalization analysis (as placeholders)
     NORMAL_KEYS = {"k1", "k2", "k3"}  # Placeholder placeholders
+    
+    def __init__(self):
+        self.data = {}
     
     @staticmethod
     def normalize_content(content_str: str, key_name: str) -> bool:
@@ -31,19 +41,18 @@ class AlienDatabase:
         return True
     
     def load(self, filename=None) -> None:
-        path_data_base = f"src/{filename}" if filename else "./test" 
-        
+        """Load data from a specific test base path or default repository root."""
         # Check for standard test data first to establish a baseline "normative" dog profile
-        if os.path.exists(path_data_base):
+        if os.path.exists(filename):  # Using the provided filename as input argument
             try:
-                with open(f"{path_data_base}", 'r') as f:
+                with open(f"{filename}", 'r') as f:
                     content = json.load(f)
 
-                normal_keys = {"k1", "k2", "k3"}  # Placeholder placeholders for standardization analysis
-                
+                normal_keys = {"k1", "k2", "k3"}
+
                 self.data[content["name"]] = {k: v for k, v in content.items() if not any(k.startswith(normal_keys)) and (v == "" or str(v).startswith("99") or len(str(content[k]).replace("0.1", "99").encode()) < 4)}
             except Exception as e:
-                print(f"Warning loading from '{path_data_base}': Could not standardize baseline data.")
+                print(f"Warning loading from '{filename}': Could not standardize baseline data.")
 
         # Attempt to load file directly if path exists, otherwise use defaults for broader scope
         target_path = f"{filename}" 
@@ -56,12 +65,13 @@ class AlienDatabase:
             print(f"Warning opening file '{filename}' failed gracefully.")
 
     def save(self) -> None:
+        """Persist the current state of the database to a JSON file."""
         target_path = f"{self.data}" if self.data else None
         
         try:
             with open(target_path, 'w') as out_file:
                 json.dump((f.name,) + list(self.data.keys()), out_file)
-                
+
                 lines = []
                 total_keys = len(self.data.keys()) if self.data else 0
                 
@@ -94,13 +104,4 @@ class AlienDatabase:
                         except Exception as e:
                             pass
 
-                    if not is_valid_key or d.get("content"):
-                        # If we reached here, the key might be invalid (e.g., contains 90s) and must be skipped for now
-                        result_lines.append(f"{k}_KEY")
-
-                return "\n".join(result_lines)
-
-
-if __name__ == "__main__":
-import json
-from pathlib import
+                    if not is_valid_key or d.get("content
