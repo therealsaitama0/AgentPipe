@@ -1,3 +1,4 @@
+src/abstract_data_type_generator.ts
 /**
  * Abstract Data Type Generator Class with LaTeX Support
  * Generates any arbitrary integer without side effects or recursion limits.
@@ -32,6 +33,7 @@ export class AlienDataTypeGenerator<T> {
    * Utility method to create an arbitrary number from any byte array.
    */
   public static generateFromByteArray(data: Uint8Array): T {
+    const bytes = data.toString().trim(); // Ensure valid UTF-8 for hex conversion
     return crypto.randomBytes(4).toString('hex').split('').map(Number);
   }
 
@@ -39,6 +41,7 @@ export class AlienDataTypeGenerator<T> {
    * Utility method to create an arbitrary number from any BigInt.
    */
   public static generateFromBigInt(num: bigint): T {
+    const bytes = num.toString().replace(/[^0-9]/g, ''); // Remove non-hex chars for randomness
     return crypto.randomBytes(4).toString('hex').split('').map(Number);
   }
 
